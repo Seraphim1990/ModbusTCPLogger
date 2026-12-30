@@ -2,7 +2,11 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const fs = require('node:fs');
-const source = fs.readFileSync(require('node:path').join(__dirname, '../static/admin.js'), 'utf8');
+const path = require('node:path');
+const scripts = ['admin-chart.js', 'admin-websocket.js', 'admin.js'].map(filename => {
+    const source = fs.readFileSync(path.join(__dirname, '../static', filename), 'utf8');
+    return new vm.Script(source, { filename });
+});
 
 function environment() {
     let clock = 0, nextTimer = 0;
@@ -43,7 +47,8 @@ function environment() {
         window: { addEventListener: (name, fn) => { windowEvents[name] = fn; } },
         fetch: async () => ({ ok: true, status: 200, json: async () => ({ access_token: token(900), refresh_token: 'refresh' }) }),
     });
-    vm.runInContext(source + `\n globalThis.api = {
+    for (const script of scripts) script.runInContext(context);
+    vm.runInContext(`\n globalThis.api = {
         state, auth, connectViewWebSocket, disconnectViewWebSocket, tryRefresh, goToLogin,
         loadViewPanel, onGroupChange,
         setup(id = 1) { state.currentMode = 'view'; state.currentGroupId = id;
