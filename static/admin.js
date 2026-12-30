@@ -2046,9 +2046,12 @@ function showResult(ok, message = '') {
 
 // ===== Телеметрія =====
 let telemetryRequest = 0;
+let disposeTelemetry;
 
 function clearTelemetry() {
     telemetryRequest++;
+    disposeTelemetry?.();
+    disposeTelemetry = null;
     document.getElementById('telemetry-tree').replaceChildren();
     document.getElementById('telemetry-status').textContent = '';
 }
@@ -2085,8 +2088,66 @@ function telemetryIndicator(container, header, states) {
     };
 }
 
+function lastTelemetryMeasurement(history, valueId) {
+    if (!Array.isArray(history)) return undefined;
+    if (!history.length) return null;
+    const points = history.find(series => series.id === valueId)?.values;
+    if (!Array.isArray(points)) return undefined;
+    let latest = null;
+    for (const point of points) {
+        if (point.val === -Number.MAX_VALUE || point.val === null) continue;
+        if (Number.isFinite(point.timestamp) && (latest === null || point.timestamp > latest)) {
+            latest = point.timestamp;
+        }
+    }
+    return latest;
+}
+
+function downtimeText(latest) {
+    if (latest === undefined) return 'Історія недоступна';
+    const elapsed = Math.max(0, Math.floor(Date.now() / 1000) - latest);
+    if (latest === null || elapsed > 86400) return 'Більше 24 годин';
+    const hours = Math.floor(elapsed / 3600);
+    const minutes = Math.floor(elapsed / 60) % 60;
+    return hours ? hours + ' год ' + minutes + ' хв' : minutes ? minutes + ' хв' : 'Менше хвилини';
+}
+
+function trackDeviceFailure(label, valueId, timers) {
+    let request;
+    return async failed => {
+        if (!failed) {
+            request?.abort();
+            request = null;
+            timers.delete(label);
+            label.textContent = '';
+            return;
+        }
+        if (request) return;
+        if (valueId == null) {
+            label.textContent = 'Немає значень';
+            return;
+        }
+        request = new AbortController();
+        const { signal } = request;
+        label.textContent = 'Перевірка історії…';
+        const end = Math.floor(Date.now() / 1000);
+        const history = await apiFetch(
+            `/measure/?value_ids=${valueId}&start_time=${end - 86400}&end_time=${end}`,
+            { signal }
+        );
+        if (signal.aborted) return;
+        const latest = lastTelemetryMeasurement(history, valueId);
+        label.textContent = downtimeText(latest);
+        if (Number.isFinite(latest)) timers.set(label, latest);
+    };
+}
+
 function buildTelemetryTree(tree, nodes, devices, values) {
     const grids = new Map(), cards = new Map();
+    const firstValues = new Map(), timers = new Map();
+    for (const value of values) {
+        if (!firstValues.has(value.parent_device_id)) firstValues.set(value.parent_device_id, value.id);
+    }
     const nodeUpdates = new Map(), deviceUpdates = new Map(), readings = new Map();
 
     for (const node of nodes) {
@@ -2107,16 +2168,24 @@ function buildTelemetryTree(tree, nodes, devices, values) {
         const header = telemetryElement(card, 'h3');
         telemetryElement(header, 'strong', device.device_name || 'Пристрій #' + device.id);
         const update = telemetryIndicator(card, header, deviceStates);
-        update(device.state);
-        deviceUpdates.set(device.id, update);
+        const label = telemetryElement(card, 'small');
+        label.title = 'Час від останнього виміру';
+        const track = trackDeviceFailure(label, firstValues.get(device.id), timers);
+        const setState = raw => {
+            update(raw);
+            track(card.dataset.tone === 'bad');
+        };
+        setState(device.state);
+        deviceUpdates.set(device.id, setState);
         cards.set(device.id, telemetryElement(card, 'dl'));
     }
     for (const value of values) {
         const list = cards.get(value.parent_device_id);
         if (!list) continue;
         const tag = value.value_tag;
-        telemetryElement(list, 'dt', value.value_name || tag).title = tag;
-        const output = telemetryElement(list, 'dd', '—');
+        const row = telemetryElement(list, 'div');
+        telemetryElement(row, 'dt', value.value_name || tag).title = [value.value_name, tag].join(' · ');
+        const output = telemetryElement(row, 'dd', '—');
         if (!tag) continue;
         if (!readings.has(tag)) readings.set(tag, []);
         readings.get(tag).push(output);
@@ -2124,10 +2193,21 @@ function buildTelemetryTree(tree, nodes, devices, values) {
 
     function showValue(tag, value) {
         const text = value === -Number.MAX_VALUE ? '####' : value ?? '—';
-        for (const output of readings.get(tag) ?? []) output.textContent = text;
+        for (const output of readings.get(tag) ?? []) {
+            output.textContent = text;
+            output.title = text;
+        }
     }
 
+    const clock = setInterval(() => {
+        for (const [label, latest] of timers) label.textContent = downtimeText(latest);
+    }, 10000);
+
     return {
+        dispose() {
+            clearInterval(clock);
+            for (const update of deviceUpdates.values()) update();
+        },
         subscription: {
             nodes: [...nodeUpdates.keys()],
             devices: [...deviceUpdates.keys()],
@@ -2165,6 +2245,7 @@ async function loadTelemetryPanel() {
     }
     const tree = document.getElementById('telemetry-tree');
     const live = buildTelemetryTree(tree, ...equipment);
+    disposeTelemetry = live.dispose;
     status.textContent = 'Очікування даних…';
     startLiveSubscription('telemetry', live.subscription, data => {
         live.apply(data);

@@ -290,3 +290,40 @@ test('non-admin cannot load telemetry equipment or subscribe', async () => {
     assert.equal(fetched, false);
     assert.equal(env.sockets.length, 0);
 });
+
+test('failed device uses the latest valid sample, including zero, regardless of order', () => {
+    const { lastTelemetryMeasurement, downtimeText, Date } = environment().context;
+    const now = Date.now() / 1000;
+    const history = [{ id: 4, values: [
+        { timestamp: now - 3900, val: 0 },
+        { timestamp: now - 10, val: -Number.MAX_VALUE },
+        { timestamp: now - 7200, val: 1 },
+    ] }];
+    assert.equal(downtimeText(lastTelemetryMeasurement(history, 4)), '1 год 5 хв');
+    for (const empty of [[], [{ id: 4, values: [] }]]) {
+        assert.equal(downtimeText(lastTelemetryMeasurement(empty, 4)), 'Більше 24 годин');
+    }
+    assert.equal(downtimeText(lastTelemetryMeasurement({ __error: true }, 4)), 'Історія недоступна');
+});
+
+test('one history request per failure and no late update after recovery', async () => {
+    const { context } = environment();
+    const pending = [];
+    context.apiFetch = (url, options) => new Promise(resolve => pending.push({ url, options, resolve }));
+    const label = {};
+    const track = context.trackDeviceFailure(label, 9, new Map());
+    const first = track(true);
+    await track(true);
+    assert.equal(pending.length, 1);
+    const params = new URL(pending[0].url, 'http://localhost').searchParams;
+    assert.equal(params.get('value_ids'), '9');
+    assert.equal(params.get('end_time') - params.get('start_time'), 86400);
+    await track(false);
+    assert.equal(pending[0].options.signal.aborted, true);
+    const second = track(true);
+    pending[1].resolve([]);
+    await second;
+    pending[0].resolve({ __error: true });
+    await first;
+    assert.equal(label.textContent, 'Більше 24 годин');
+});
