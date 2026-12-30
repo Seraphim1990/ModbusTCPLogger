@@ -2179,6 +2179,7 @@ function buildTelemetryTree(tree, nodes, devices, values) {
         deviceUpdates.set(device.id, setState);
         cards.set(device.id, telemetryElement(card, 'div'));
     }
+    const longestNames = new Map();
     for (const value of values) {
         const columns = cards.get(value.parent_device_id);
         if (!columns) continue;
@@ -2186,11 +2187,18 @@ function buildTelemetryTree(tree, nodes, devices, values) {
         if (!list || list.childElementCount >= 5) list = telemetryElement(columns, 'dl');
         const tag = value.value_tag;
         const row = telemetryElement(list, 'div');
-        telemetryElement(row, 'dt', value.value_name || tag).title = [value.value_name, tag].join(' · ');
+        const name = value.value_name || tag || '';
+        longestNames.set(columns, Math.max(longestNames.get(columns) || 0, name.length));
+        telemetryElement(row, 'dt', name).title = [value.value_name, tag].join(' · ');
         const output = telemetryElement(row, 'dd', '—');
         if (!tag) continue;
         if (!readings.has(tag)) readings.set(tag, []);
         readings.get(tag).push(output);
+    }
+
+    // Моноширинний шрифт дозволяє задати ширину назви в символах для всієї картки.
+    for (const [columns, length] of longestNames) {
+        columns.style.setProperty('--name-width', length + 'ch');
     }
 
     function showValue(tag, value) {

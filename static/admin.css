@@ -1239,7 +1239,10 @@ body {
 }
 #telemetry-tree article > div:empty::before { content: 'Немає значень'; }
 #telemetry-tree dl {
-    flex: 1 1 max-content;
+    font-size: 11px;
+    flex: 0 1 auto;
+    width: calc(var(--name-width) + 8ch + 12px);
+    max-width: 100%;
     min-width: 0;
 }
 #telemetry-tree dl > div {
@@ -1247,7 +1250,6 @@ body {
     justify-content: space-between;
     gap: 12px;
     line-height: 18px;
-    font-size: 11px;
 }
 #telemetry-tree dd {
     min-width: 8ch;
