@@ -2,8 +2,8 @@
 let viewSocketSession = null;
 
 function viewSessionActive(session) {
-    return viewSocketSession === session && state.currentMode === 'view'
-        && state.currentGroupId === session.groupId;
+    return viewSocketSession === session && state.currentMode === session.mode
+        && (session.mode === 'telemetry' ? isAdmin() : state.currentGroupId === session.groupId);
 }
 
 function closeViewSocket(session) {
@@ -11,6 +11,7 @@ function closeViewSocket(session) {
     clearTimeout(session.pongTimer);
     clearInterval(session.heartbeatTimer);
     session.connectTimer = session.pongTimer = session.heartbeatTimer = null;
+    if (viewSocketSession === session) session.onRetry?.();
     const socket = state.ws;
     state.ws = null;
     if (socket) {
@@ -107,6 +108,10 @@ async function openViewSocket(session) {
             }
             try {
                 const data = JSON.parse(event.data);
+                if (session.onData) {
+                    session.onData(data);
+                    return;
+                }
                 if (data.values) handleValueEvents(data.values);
                 if (data.nodes) handleNodeEvents(data.nodes);
                 if (data.devices) handleDeviceEvents(data.devices);
@@ -127,14 +132,18 @@ async function openViewSocket(session) {
 }
 
 function connectViewWebSocket(subGroups) {
-    disconnectViewWebSocket();
     const tags = subGroups.flatMap(sg => sg.values).map(value => value.value_tag);
     const nodes = viewData?.nodes || [];
     const devices = viewData?.devices || [];
-    if (!tags.length && !nodes.length && !devices.length) return;
+    startLiveSubscription('view', { values: tags, nodes, devices });
+}
+
+function startLiveSubscription(mode, subscription, onData, onRetry) {
+    disconnectViewWebSocket();
+    if (!Object.values(subscription).some(items => items.length)) return;
     const session = {
         groupId: state.currentGroupId,
-        subscription: { values: tags, nodes, devices },
+        mode, subscription, onData, onRetry,
         retries: 0, connecting: false, refreshRequired: false,
         retryTimer: null, connectTimer: null, pongTimer: null, heartbeatTimer: null,
     };

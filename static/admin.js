@@ -19,7 +19,7 @@ const ROLES = {
 const state = {
     currentUser:    null,   // { id, name, role }
     currentGroupId: null,   // вибрана група
-    currentMode:    'view', // view | physical | logical
+    currentMode:    'view', // view | physical | logical | telemetry
     ws:             null,   // WebSocket
     subgroupValues: {},     // subgroup_id → [value_id, ...]
     nodes:          [],     // кеш нод
@@ -160,13 +160,16 @@ function loadUser(user) {
     document.getElementById('user-avatar').textContent = initials;
 
     // Режим-бар тільки для адміна (role_id === 1)
-    const isAdmin = user.role === 'admin' || user.role === 1;
-    if (!isAdmin) {
-        document.getElementById('mode-bar').classList.add('hidden');
-    }
+    document.getElementById('mode-bar').classList.toggle('hidden', !isAdmin());
+}
+
+function isAdmin() {
+    return state.currentUser?.role === 'admin' || state.currentUser?.role === 1;
 }
 
 async function onLogout() {
+    if (state.currentMode === 'telemetry') clearTelemetry();
+    state.currentUser = null;
     disconnectViewWebSocket();
     const refreshToken = auth.getRefresh();
     if (refreshToken) {
@@ -205,6 +208,10 @@ async function loadGroups() {
 }
 
 async function onGroupChange(e) {
+    if (state.currentMode === 'telemetry') {
+        state.currentGroupId = parseInt(e.target.value) || null;
+        return;
+    }
     disconnectViewWebSocket();
     const groupId = parseInt(e.target.value);
     if (!groupId) { state.currentGroupId = null; return; }
@@ -247,18 +254,24 @@ function bindChange(id, fn) {
 }
 
 function initModeTabs() {
+    if (!isAdmin()) return;
     document.querySelectorAll('.mode-tab').forEach(btn => {
         btn.addEventListener('click', () => {
+            if (!isAdmin()) return;
+            if (state.currentMode === 'telemetry') clearTelemetry();
             document.querySelectorAll('.mode-tab').forEach(t => t.classList.remove('active'));
             btn.classList.add('active');
 
             const mode = btn.dataset.mode;
             state.currentMode = mode;
-            if (mode !== 'view') disconnectViewWebSocket();
+            disconnectViewWebSocket();
+            document.getElementById('group-select').disabled = mode === 'telemetry';
+            document.getElementById('footer').classList.toggle('hidden', mode === 'telemetry');
 
             document.querySelectorAll('.panel').forEach(p => p.classList.add('hidden'));
             document.getElementById(`panel-${mode}`).classList.remove('hidden');
 
+            if (mode === 'telemetry') loadTelemetryPanel();
             if (mode === 'physical') loadPhysicalPanel();
             if (mode === 'logical')  loadLogicalPanel();
             if (mode === 'view' && state.currentGroupId) loadViewPanel(state.currentGroupId);
@@ -384,12 +397,16 @@ function initPhysicalTabs() {
     // Таби прибрано — використовується дерево
 }
 
-async function loadPhysicalPanel() {
-    const [nodes, devices, values] = await Promise.all([
+function fetchEquipment() {
+    return Promise.all([
         apiFetch('/nodes/get_all'),
         apiFetch('/devices/get_all'),
         apiFetch('/values/get_all'),
     ]);
+}
+
+async function loadPhysicalPanel() {
+    const [nodes, devices, values] = await fetchEquipment();
     state.nodes   = nodes   || [];
     state.devices = devices || [];
     state.values  = values  || [];
@@ -1953,6 +1970,8 @@ async function tryRefresh() {
 }
 
 function goToLogin() {
+    if (state.currentMode === 'telemetry') clearTelemetry();
+    state.currentUser = null;
     disconnectViewWebSocket();
     auth.clear();
     document.getElementById('login-overlay').classList.remove('hidden');
@@ -2023,4 +2042,135 @@ function showResult(ok, message = '') {
         okBtn.textContent = 'Виконати';
     };
     okBtn.addEventListener('click', onOk);
+}
+
+// ===== Телеметрія =====
+let telemetryRequest = 0;
+
+function clearTelemetry() {
+    telemetryRequest++;
+    document.getElementById('telemetry-tree').replaceChildren();
+    document.getElementById('telemetry-status').textContent = '';
+}
+
+const nodeStates = new Map([
+    ['connected', ['ok', 'Підключено']],
+    ['connecting', ['warn', 'Підключення']],
+    ['disconnected', ['bad', 'Немає з’єднання']],
+    ['notconnected', ['bad', 'Немає з’єднання']],
+    ['offline', ['bad', 'Немає з’єднання']],
+    ['unconnected', ['bad', 'Немає з’єднання']],
+    ['failed', ['bad', 'Немає з’єднання']],
+]);
+const deviceStates = new Map([
+    ['full', ['ok', 'Full']],
+    ['somepart', ['warn', 'SomePart']],
+    ['failed', ['bad', 'Failed']],
+]);
+
+function telemetryElement(parent, tag, text = '') {
+    const el = document.createElement(tag);
+    el.textContent = text;
+    parent.appendChild(el);
+    return el;
+}
+
+function telemetryIndicator(container, header, states) {
+    const label = telemetryElement(header, 'span');
+    return raw => {
+        const [tone, text] = states.get(String(raw).trim().toLowerCase())
+            ?? ['idle', raw ?? 'Очікування'];
+        container.dataset.tone = tone;
+        label.textContent = text;
+    };
+}
+
+function buildTelemetryTree(tree, nodes, devices, values) {
+    const grids = new Map(), cards = new Map();
+    const nodeUpdates = new Map(), deviceUpdates = new Map(), readings = new Map();
+
+    for (const node of nodes) {
+        const branch = telemetryElement(tree, 'details');
+        branch.open = true;
+        const summary = telemetryElement(branch, 'summary');
+        const address = node.ip + ':' + (node.port ?? 502);
+        telemetryElement(summary, 'strong', [address, node.description].filter(Boolean).join(' · '));
+        const update = telemetryIndicator(summary, summary, nodeStates);
+        update(node.state);
+        nodeUpdates.set(node.id, update);
+        grids.set(node.id, telemetryElement(branch, 'div'));
+    }
+    for (const device of devices) {
+        const grid = grids.get(device.parent_node_id);
+        if (!grid) continue;
+        const card = telemetryElement(grid, 'article');
+        const header = telemetryElement(card, 'h3');
+        telemetryElement(header, 'strong', device.device_name || 'Пристрій #' + device.id);
+        const update = telemetryIndicator(card, header, deviceStates);
+        update(device.state);
+        deviceUpdates.set(device.id, update);
+        cards.set(device.id, telemetryElement(card, 'dl'));
+    }
+    for (const value of values) {
+        const list = cards.get(value.parent_device_id);
+        if (!list) continue;
+        const tag = value.value_tag;
+        telemetryElement(list, 'dt', value.value_name || tag).title = tag;
+        const output = telemetryElement(list, 'dd', '—');
+        if (!tag) continue;
+        if (!readings.has(tag)) readings.set(tag, []);
+        readings.get(tag).push(output);
+    }
+
+    function showValue(tag, value) {
+        const text = value === -Number.MAX_VALUE ? '####' : value ?? '—';
+        for (const output of readings.get(tag) ?? []) output.textContent = text;
+    }
+
+    return {
+        subscription: {
+            nodes: [...nodeUpdates.keys()],
+            devices: [...deviceUpdates.keys()],
+            values: [...readings.keys()],
+        },
+        apply(data) {
+            for (const node of data.nodes ?? []) nodeUpdates.get(node.id)?.(node.state);
+            for (const device of data.devices ?? []) deviceUpdates.get(device.id)?.(device.state);
+            for (const item of data.values ?? []) {
+                showValue(item.tag ?? item.value_tag, item.value ?? item.last_value);
+            }
+        },
+        reset() {
+            for (const update of nodeUpdates.values()) update();
+            for (const update of deviceUpdates.values()) update();
+            for (const tag of readings.keys()) showValue(tag, null);
+        },
+    };
+}
+
+async function loadTelemetryPanel() {
+    if (!isAdmin() || state.currentMode !== 'telemetry') return;
+    const request = ++telemetryRequest;
+    const status = document.getElementById('telemetry-status');
+    status.textContent = 'Завантаження обладнання…';
+    const equipment = await fetchEquipment();
+    if (request !== telemetryRequest || !isAdmin() || state.currentMode !== 'telemetry') return;
+    if (!equipment.every(Array.isArray)) {
+        status.textContent = 'Не вдалося завантажити обладнання. Відкрийте вкладку повторно.';
+        return;
+    }
+    if (!equipment[0].length) {
+        status.textContent = 'Немає налаштованих нод.';
+        return;
+    }
+    const tree = document.getElementById('telemetry-tree');
+    const live = buildTelemetryTree(tree, ...equipment);
+    status.textContent = 'Очікування даних…';
+    startLiveSubscription('telemetry', live.subscription, data => {
+        live.apply(data);
+        if (status.textContent) status.textContent = '';
+    }, () => {
+        live.reset();
+        status.textContent = 'Зв’язок втрачено. Повторне підключення…';
+    });
 }

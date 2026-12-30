@@ -254,3 +254,39 @@ test('returning online wakes a pending reconnect immediately', async () => {
     await env.advance(1000);
     assert.equal(env.sockets.length, 2);
 });
+
+test('telemetry uses equipment IDs without a group and clears stale readings on reconnect', async () => {
+    const env = environment();
+    const { state } = env.api;
+    state.currentMode = 'telemetry';
+    state.currentGroupId = null;
+    state.currentUser = { role: 'admin' };
+    const sub = { nodes: [1], devices: [2], values: ['temp'] };
+    const updates = [];
+    env.context.startLiveSubscription('telemetry', sub, data => updates.push(data), () => updates.push(null));
+    const socket = env.sockets[0];
+    socket.open();
+    assert.deepEqual(JSON.parse(socket.sent[0]), sub);
+    const message = JSON.stringify({ values: [{ tag: 'temp', value: -Number.MAX_VALUE }] });
+    socket.message(message);
+    assert.equal(updates[0].values[0].value, -Number.MAX_VALUE);
+    assert.equal(env.events.length, 0);
+    socket.fail();
+    assert.equal(updates[1], null);
+    await env.advance(1000);
+    env.sockets[1].open();
+    assert.deepEqual(JSON.parse(env.sockets[1].sent[0]), sub);
+    env.api.disconnectViewWebSocket();
+    assert.equal(env.timers.size, 0);
+});
+
+test('non-admin cannot load telemetry equipment or subscribe', async () => {
+    const env = environment();
+    env.api.state.currentUser = { role: 'user' };
+    env.api.state.currentMode = 'telemetry';
+    let fetched = false;
+    env.context.fetchEquipment = () => { fetched = true; };
+    await env.context.loadTelemetryPanel();
+    assert.equal(fetched, false);
+    assert.equal(env.sockets.length, 0);
+});

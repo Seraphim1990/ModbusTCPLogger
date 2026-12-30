@@ -157,6 +157,8 @@ body {
 /* ===== MODE BAR ===== */
 .mode-bar {
     grid-area: modebar;
+    overflow-x: auto;
+    white-space: nowrap;
     background: var(--bg-panel);
     border-bottom: 1px solid var(--border);
     padding: 0 14px;
@@ -1183,3 +1185,57 @@ body {
     flex-shrink: 0;
     font-family: var(--font-mono);
 }
+
+/* Телеметрія */
+#telemetry-status:empty { display: none; }
+#telemetry-tree { overflow-wrap: anywhere; }
+#telemetry-tree details + details { margin-top: 16px; }
+#telemetry-tree [data-tone] {
+    background: var(--surface, var(--bg-panel));
+    border: 1px solid var(--border);
+    border-left: 4px solid var(--stripe, var(--border));
+    border-radius: var(--radius);
+    padding: 12px;
+}
+#telemetry-tree [data-tone="ok"]   { --surface: var(--success-light); --stripe: var(--success); }
+#telemetry-tree [data-tone="warn"] { --surface: var(--warn-light); --stripe: var(--warn); }
+#telemetry-tree [data-tone="bad"]  { --surface: var(--danger-light); --stripe: var(--danger); }
+#telemetry-tree summary { cursor: pointer; }
+#telemetry-tree summary span { margin-left: 16px; }
+#telemetry-tree details > div {
+    margin-left: 14px;
+    padding: 12px 0 0 16px;
+    border-left: 1px solid var(--border);
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 265px), 1fr));
+    gap: 12px;
+}
+#telemetry-tree details > div:empty::before { content: 'Немає пристроїв'; }
+#telemetry-tree article {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    aspect-ratio: 1;
+    width: 100%;
+    align-self: start;
+}
+#telemetry-tree h3 {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 13px;
+    border-bottom: 1px solid #0002;
+    padding-bottom: 10px;
+}
+#telemetry-tree h3 span { font-size: 11px; font-weight: normal; flex-shrink: 0; }
+#telemetry-tree dl {
+    overflow-y: auto;
+    scrollbar-width: thin;
+    margin-top: 12px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) fit-content(55%);
+    gap: 10px;
+}
+#telemetry-tree dl:empty::before { content: 'Немає значень'; }
+#telemetry-tree dd { text-align: right; font-weight: bold; font-variant-numeric: tabular-nums; }
