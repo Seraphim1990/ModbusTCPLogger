@@ -1187,6 +1187,7 @@ body {
 }
 
 /* Телеметрія */
+#panel-telemetry { max-width: 100vw; }
 #telemetry-status:empty { display: none; }
 #telemetry-tree { overflow-wrap: anywhere; }
 #telemetry-tree details + details { margin-top: 16px; }
@@ -1206,20 +1207,17 @@ body {
     margin-left: 14px;
     padding: 12px 0 0 16px;
     border-left: 1px solid var(--border);
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(min(100%, 265px), 1fr));
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
     gap: 12px;
 }
 #telemetry-tree details > div:empty::before { content: 'Немає пристроїв'; }
 #telemetry-tree article {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-    min-height: 0;
-    aspect-ratio: 2;
+    width: max-content;
+    min-width: min(230px, 100%);
+    max-width: 100%;
     padding: 7px 9px;
-    width: 100%;
-    align-self: start;
 }
 #telemetry-tree h3 {
     display: flex;
@@ -1233,32 +1231,29 @@ body {
 #telemetry-tree small:empty { display: none; }
 #telemetry-tree small { font-size: 11px; margin-top: 3px; }
 #telemetry-tree small::before { content: 'Останній вимір · '; }
-#telemetry-tree dl {
-    flex: 1;
-    min-height: 0;
-    margin-top: 4px;
-    overflow: auto;
-    scrollbar-width: thin;
+#telemetry-tree article > div {
     display: flex;
-    flex-flow: column wrap;
-    direction: rtl;
-    column-gap: 10px;
+    flex-flow: row-reverse wrap;
+    gap: 6px 18px;
+    margin-top: 4px;
 }
-#telemetry-tree dl:empty::before { content: 'Немає значень'; direction: ltr; }
+#telemetry-tree article > div:empty::before { content: 'Немає значень'; }
+#telemetry-tree dl {
+    flex: 1 1 max-content;
+    min-width: 0;
+}
 #telemetry-tree dl > div {
-    direction: ltr;
     display: flex;
     justify-content: space-between;
-    gap: 4px;
-    flex: 0 0 18px;
+    gap: 12px;
     line-height: 18px;
-    min-width: calc(50% - 5px);
-    max-width: 100%;
     font-size: 11px;
 }
-#telemetry-tree dt, #telemetry-tree dd, #telemetry-tree h3 strong {
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+#telemetry-tree dd {
+    min-width: 8ch;
+    max-width: 65%;
+    flex-shrink: 0;
+    text-align: right;
+    font-weight: bold;
+    font-variant-numeric: tabular-nums;
 }
-#telemetry-tree dd { flex-shrink: 0; max-width: 65%; font-weight: bold; font-variant-numeric: tabular-nums; }

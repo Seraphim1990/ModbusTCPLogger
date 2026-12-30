@@ -2177,11 +2177,13 @@ function buildTelemetryTree(tree, nodes, devices, values) {
         };
         setState(device.state);
         deviceUpdates.set(device.id, setState);
-        cards.set(device.id, telemetryElement(card, 'dl'));
+        cards.set(device.id, telemetryElement(card, 'div'));
     }
     for (const value of values) {
-        const list = cards.get(value.parent_device_id);
-        if (!list) continue;
+        const columns = cards.get(value.parent_device_id);
+        if (!columns) continue;
+        let list = columns.lastElementChild;
+        if (!list || list.childElementCount >= 5) list = telemetryElement(columns, 'dl');
         const tag = value.value_tag;
         const row = telemetryElement(list, 'div');
         telemetryElement(row, 'dt', value.value_name || tag).title = [value.value_name, tag].join(' · ');
