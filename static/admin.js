@@ -4,7 +4,6 @@
 
 const API = ''; // базовий URL, якщо потрібен префікс — додай тут
 
-let viewChart = null;
 let viewData  = null;
 
 const ROLES = {
@@ -14,19 +13,13 @@ const ROLES = {
     4: 'Сервіс',
 };
 
-
-// Зберігаємо діапазон годин графіку в localStorage
-const CHART_HOURS_KEY = 'chart_hours';
-function getChartHours() { return parseInt(localStorage.getItem(CHART_HOURS_KEY) ?? '24'); }
-function saveChartHours(h) { localStorage.setItem(CHART_HOURS_KEY, String(h)); }
-
 // =====================================================
 // СТАН ДОДАТКУ
 // =====================================================
 const state = {
     currentUser:    null,   // { id, name, role }
     currentGroupId: null,   // вибрана група
-    currentMode:    'view', // view | physical | logical
+    currentMode:    'view', // view | physical | logical | telemetry
     ws:             null,   // WebSocket
     subgroupValues: {},     // subgroup_id → [value_id, ...]
     nodes:          [],     // кеш нод
@@ -67,7 +60,7 @@ async function initApp() {
     loadUser({ id: user.id, name: user.name, role: user.role_id === 1 ? 'admin' : 'user' });
 
     initModeTabs();
-    initViewPanel();
+    initChartControls();
     initPhysicalTabs();
     initLogicalTabs();
     initModalClose();
@@ -100,19 +93,6 @@ async function initApp() {
     // Якщо автовибір вже виставив значення — тригеримо
     if (grpSel.value) grpSel.dispatchEvent(new Event('change'));
 }
-
-function initViewPanel() {
-    const sel = document.getElementById('chart-hours-select');
-    if (!sel) return;
-    sel.value = getChartHours();
-    sel.addEventListener('change', () => {
-        saveChartHours(parseInt(sel.value));
-        if (viewChart && viewChart._currentValues) {
-            loadChart(viewChart._currentValues, viewChart._currentTitle);
-        }
-    });
-}
-
 
 // =====================================================
 // КОРИСТУВАЧ
@@ -180,13 +160,17 @@ function loadUser(user) {
     document.getElementById('user-avatar').textContent = initials;
 
     // Режим-бар тільки для адміна (role_id === 1)
-    const isAdmin = user.role === 'admin' || user.role === 1;
-    if (!isAdmin) {
-        document.getElementById('mode-bar').classList.add('hidden');
-    }
+    document.getElementById('mode-bar').classList.toggle('hidden', !isAdmin());
+}
+
+function isAdmin() {
+    return state.currentUser?.role === 'admin' || state.currentUser?.role === 1;
 }
 
 async function onLogout() {
+    if (state.currentMode === 'telemetry') clearTelemetry();
+    state.currentUser = null;
+    disconnectViewWebSocket();
     const refreshToken = auth.getRefresh();
     if (refreshToken) {
         await fetch(`${API}/auth/logout`, {
@@ -196,7 +180,6 @@ async function onLogout() {
         }).catch(() => {});
     }
     auth.clear();
-    if (state.ws) { state.ws.close(); state.ws = null; }
     goToLogin();
 }
 
@@ -224,22 +207,14 @@ async function loadGroups() {
     }
 }
 
-/*
 async function onGroupChange(e) {
-    const groupId = parseInt(e.target.value);
-    if (!groupId) return;
-    state.currentGroupId = groupId;
-
-    // Перепідписуємо вебсокет на нову групу
-    if (state.currentMode === 'view') {
-        await loadViewPanel(groupId);
+    if (state.currentMode === 'telemetry') {
+        state.currentGroupId = parseInt(e.target.value) || null;
+        return;
     }
-    // В інших режимах алерт-стрічка оновлюється через WS
-}
- */
-async function onGroupChange(e) {
+    disconnectViewWebSocket();
     const groupId = parseInt(e.target.value);
-    if (!groupId) return;
+    if (!groupId) { state.currentGroupId = null; return; }
     state.currentGroupId = groupId;
 
     // 1. Спочатку повністю вичищаємо все старе
@@ -279,17 +254,24 @@ function bindChange(id, fn) {
 }
 
 function initModeTabs() {
+    if (!isAdmin()) return;
     document.querySelectorAll('.mode-tab').forEach(btn => {
         btn.addEventListener('click', () => {
+            if (!isAdmin()) return;
+            if (state.currentMode === 'telemetry') clearTelemetry();
             document.querySelectorAll('.mode-tab').forEach(t => t.classList.remove('active'));
             btn.classList.add('active');
 
             const mode = btn.dataset.mode;
             state.currentMode = mode;
+            disconnectViewWebSocket();
+            document.getElementById('group-select').disabled = mode === 'telemetry';
+            document.getElementById('footer').classList.toggle('hidden', mode === 'telemetry');
 
             document.querySelectorAll('.panel').forEach(p => p.classList.add('hidden'));
             document.getElementById(`panel-${mode}`).classList.remove('hidden');
 
+            if (mode === 'telemetry') loadTelemetryPanel();
             if (mode === 'physical') loadPhysicalPanel();
             if (mode === 'logical')  loadLogicalPanel();
             if (mode === 'view' && state.currentGroupId) loadViewPanel(state.currentGroupId);
@@ -302,9 +284,14 @@ function initModeTabs() {
 // =====================================================
 
 
+let viewLoadRequestId = 0;
+
 async function loadViewPanel(groupId) {
+    const requestId = ++viewLoadRequestId;
+    disconnectViewWebSocket();
     const data = await apiFetch(`/user_group/ui/${groupId}`);
-    if (!data) return;
+    if (requestId !== viewLoadRequestId || state.currentGroupId !== groupId || state.currentMode !== 'view') return;
+    if (!data || data.__error) return;
 
     // Зберігаємо завантажені дані в глобальний стан, щоб інші функції мали до них доступ
     viewData = data;
@@ -410,12 +397,16 @@ function initPhysicalTabs() {
     // Таби прибрано — використовується дерево
 }
 
-async function loadPhysicalPanel() {
-    const [nodes, devices, values] = await Promise.all([
+function fetchEquipment() {
+    return Promise.all([
         apiFetch('/nodes/get_all'),
         apiFetch('/devices/get_all'),
         apiFetch('/values/get_all'),
     ]);
+}
+
+async function loadPhysicalPanel() {
+    const [nodes, devices, values] = await fetchEquipment();
     state.nodes   = nodes   || [];
     state.devices = devices || [];
     state.values  = values  || [];
@@ -1574,242 +1565,6 @@ function confirmAndExecute(details, action) {
     });
 }
 
-// =====================================================
-// ВЕБСОКЕТ
-// =====================================================
-// ===== ГРАФІК =====
-async function loadChart(values, title) {
-    if (!values || !values.length) return;
-
-    // Запам'ятовуємо ID групи, ДЛЯ якої ми починаємо вантажити графік
-    const savedGroupId = state.currentGroupId;
-
-    const hours = getChartHours();
-    const now   = Math.floor(Date.now() / 1000);
-    const from  = now - hours * 3600;
-    const ids   = values.map(v => v.id).join(',');
-
-    const titleEl = document.getElementById('chart-title');
-    if (titleEl) titleEl.textContent = title;
-
-    // Зберігаємо контекст для масштабування годин
-    <!--
-    if (viewChart) {
-        viewChart._currentValues = values;
-        viewChart._currentTitle = title;
-    }
-    -->
-    destroyChartCleanly();
-
-    // ЛЕТИМО В БАЗУ ДАНИХ (це займає час)
-    const measures = await apiFetch(`/measure/?value_ids=${ids}&start_time=${from}&end_time=${now}`);
-
-    // СУВОРЕ ПРАВИЛО БЕЗПЕКИ:
-    // Якщо поки вантажилась історія, юзер уже змінив групу або занулив її — ГАСИМО ЦЕЙ ЗАПИТ!
-    if (savedGroupId !== state.currentGroupId || !state.currentGroupId) {
-        return;
-    }
-
-    if (!measures || measures.__error) return;
-
-    // Малюємо графік тільки якщо група все ще та сама
-    renderChart(measures, values);
-}
-
-function renderChart(measures, values) {
-    const ctx = document.getElementById('main-chart');
-    if (!ctx) return;
-    if (viewChart) { viewChart.destroy(); viewChart = null; }
-    const colors = ['#2A6496','#C0392B','#2E8B3A','#C07800','#8B2FC9','#1A8C8C','#E67E22','#2980B9'];
-
-    const datasets = measures.map((m, i) => {
-        const v = values.find(vv => vv.id === m.id);
-        const color = colors[i % colors.length];
-        return {
-            label: v?.value_name ?? `#${m.id}`,
-
-             data: m.values.map(p => {
-                let currentVal = p.val;
-                // Якщо значення критично мале (f64::MIN), міняємо на null
-                if (currentVal === null || currentVal === undefined || currentVal < -1e+300) {
-                    currentVal = null;
-                }
-                return {
-                    x: p.timestamp * 1000,
-                    y: currentVal
-                };
-            }),
-
-            borderColor: color,
-            backgroundColor: color + '22',
-            borderWidth: 2,
-            pointRadius: 0,
-            pointHoverRadius: 4,
-            tension: 0.2,
-            spanGaps: false // Змушує Chart.js робити красивий розрив лінії, а не з'єднувати точки через порожнечу
-        };
-    });
-
-    viewChart = new Chart(ctx, {
-        type: 'line',
-        data: { datasets },
-        options: {
-            responsive: true,
-            maintainAspectRatio: false,
-            interaction: { mode: 'nearest', intersect: false, axis: 'x' },
-            // interaction: { mode: 'index', intersect: false, axis: 'x' },
-            plugins: {
-                legend: { position: 'top', labels: { font: { family: 'JetBrains Mono, monospace', size: 11 } } },
-                tooltip: {
-                    callbacks: {
-                        title: ctx => new Date(ctx[0].parsed.x).toLocaleString('uk-UA'),
-                        // --- ЗАХИСТ ТУЛТІПА ВІД NULL ---
-                        label: ctx => {
-                            const val = ctx.parsed.y;
-                            if (val === null || val === undefined) {
-                                return `${ctx.dataset.label}: Немає даних (Немає зв'язку)`;
-                            }
-                            return `${ctx.dataset.label}: ${val.toFixed(2)}`;
-                        }
-                    }
-                }
-            },
-            scales: {
-                x: { type: 'time', time: { unit: 'hour', displayFormats: { hour: 'HH:mm', day: 'dd.MM' } }, ticks: { maxRotation: 0, font: { size: 10 } } },
-                y: { ticks: { font: { size: 10 } } }
-            }
-        }
-    });
-
-    viewChart._valueTags = {};
-    viewChart._currentValues = values;
-    viewChart._currentTitle  = document.getElementById('chart-title').textContent;
-    measures.forEach((m, i) => {
-        const v = values.find(vv => vv.id === m.id);
-        if (v) viewChart._valueTags[v.value_tag] = i;
-    });
-}
-
-function appendChartPoint(tag, value) {
-    // Якщо графіка немає, або у нього немає даних, або тег не належить ЦЬОМУ графіку — негайно виходимо!
-    if (!viewChart || !viewChart.data || !viewChart.data.datasets || viewChart._valueTags === undefined) return;
-    if (value === null || value === undefined || value < -1e+300) {
-        value = null; // перетворюємо на зрозумілий для Chart.js пропуск даних
-    }
-
-    const dsIdx = viewChart._valueTags[tag];
-    if (dsIdx === undefined || !viewChart.data.datasets[dsIdx]) return;
-
-    try {
-        const parsedValue = parseFloat(value);
-        if (isNaN(parsedValue)) return; // Захист від сміття замість цифр
-
-        viewChart.data.datasets[dsIdx].data.push({
-            x: Date.now(),
-            y: parsedValue
-        });
-
-        // Обмежуємо масив точок, щоб графік не розпухав до нескінченності
-        if (viewChart.data.datasets[dsIdx].data.length > 6000) {
-            viewChart.data.datasets[dsIdx].data.shift();
-        }
-
-        // Оновлюємо графік БЕЗ анімації, щоб не навантажувати процесор
-        viewChart.update('none');
-    } catch (err) {
-    }
-}
-
-function destroyChartCleanly() {
-    if (viewChart) {
-        try {
-            viewChart.destroy();
-        } catch (e) {
-        }
-        viewChart = null;
-    }
-
-    // Очищаємо сам DOM-елемент канвасу, щоб скинути контекст рендерингу браузера
-    const oldCanvas = document.getElementById('main-chart');
-    if (oldCanvas) {
-        const parent = oldCanvas.parentElement;
-        if (parent) {
-            // Створюємо абсолютно новий чистий елемент canvas
-            const newCanvas = document.createElement('canvas');
-            newCanvas.id = 'main-chart';
-
-            // Замінюємо старий канвас на новий
-            parent.replaceChild(newCanvas, oldCanvas);
-        }
-    }
-}
-function connectViewWebSocket(subGroups) {
-    // 1. Якщо старий вебсокет існує — жорстко закриваємо його перед новим підключенням
-    if (state.ws) {
-        state.ws.close();
-        state.ws = null;
-    }
-
-    // 2. Збираємо всі теги, які є в підгрупах цієї групи
-    const allValues = subGroups.flatMap(sg => sg.values);
-    const tags = allValues.map(v => v.value_tag);
-
-    // 3. ДІСТАЄМО НОДИ ТА ПРИСТРОЇ з нових полів структури Rust (UiUserGroupRead), яку ми зберегли в viewData
-    const nodeIds   = (viewData && viewData.nodes)   ? viewData.nodes   : [];
-    const deviceIds = (viewData && viewData.devices) ? viewData.devices : [];
-
-    // Якщо взагалі нічого немає для підписки — виходимо
-    if (!tags.length && !nodeIds.length && !deviceIds.length) return;
-
-    // 4. Визначаємо протокол (ws або wss)
-    const wsProtocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-
-    // 5. Дістаємо токен авторизації
-    const token = typeof auth !== 'undefined' && auth.getAccess ? auth.getAccess() : '';
-
-    // 6. Формуємо URL з токеном для нашого екранованого ws_handler
-    const wsUrl = `${wsProtocol}//${location.host}/live_data${token ? '?token=' + token : ''}`;
-
-    // 7. Створюємо об'єкт вебсокета
-    state.ws = new WebSocket(wsUrl);
-
-    // 8. Чекаємо події onopen (використовуємо function(e) і "this" для уникнення race condition)
-    state.ws.onopen = function(e) {
-
-        // Відправляємо заповнені масиви на Rust-бекенд
-        this.send(JSON.stringify({
-            values:  tags,
-            nodes:   nodeIds,   // Тепер тут реальні ID нод, наприклад [1, 2, 5]
-            devices: deviceIds, // Тепер тут реальні ID пристроїв, наприклад [10, 11]
-        }));
-    };
-
-    // Обробка живих повідомлень від Rust
-    state.ws.onmessage = (e) => {
-        try {
-            const data = JSON.parse(e.data);
-
-            if (data.values)  handleValueEvents(data.values);
-            if (data.nodes)   handleNodeEvents(data.nodes);
-            if (data.devices) handleDeviceEvents(data.devices);
-        } catch (err) {
-        }
-    };
-
-    // Обробка закриття сокета
-    state.ws.onclose = async (e) => {
-        state.ws = null;
-
-        if (e.code === 1000 && viewData) {
-            const ok = await tryRefresh();
-            if (ok) {
-                connectViewWebSocket(viewData.sub_groups);
-            } else {
-                goToLogin();
-            }
-        }
-    };
-}
 // ОБРОБКА СТАНУ НОД (Всеїдна версія + текстовий алерт)
 function handleNodeEvents(nodes) {
     if (!Array.isArray(nodes)) return;
@@ -1980,44 +1735,6 @@ function removeTextAlertByNodeId(nodeId) {
     });
 }
 
-/*
-function handleValueEvents(values) {
-    values.forEach(({ tag, value }) => {
-        const el = document.getElementById(`live-${tag}`);
-        if (el) el.textContent = value;
-    });
-}
-
- */
-// 1. ОБРОБКА ДАТЧИКІВ (Тільки міняємо текст і кидаємо точку в графік)
-function handleValueEvents(values) {
-    if (!Array.isArray(values)) return;
-
-    values.forEach(item => {
-        const tag = item.tag || item.value_tag;
-        const val = item.value !== undefined ? item.value : item.last_value;
-        if (!tag) return;
-
-        // Міняємо текст на картці перегляду
-        const el = document.getElementById(`live-${tag}`);
-        if (el) el.textContent = val ?? '—';
-
-        // Міняємо текст у фізичному дереві
-        const physEl = document.getElementById(`live-phys-${tag}`);
-        if (physEl) physEl.textContent = val ?? '—';
-
-        // Кидаємо точку на графік
-        if (typeof appendChartPoint === 'function') {
-            appendChartPoint(tag, val);
-        }
-    });
-}
-
-// 2. ОБРОБКА СТАНУ НОД (Тільки міняємо колір LED, НІЯКИХ рендерів усього дерева!)
-
-
-// 3. ОБРОБКА СТАНУ ПРИСТРОЇВ (Тільки міняємо колір LED!)
-// 1. ОБРОБКА ДАТЧИКІВ (Тільки міняємо текст і кидаємо точку в графік)
 function handleValueEvents(values) {
     if (!Array.isArray(values)) return;
 
@@ -2035,9 +1752,7 @@ function handleValueEvents(values) {
         if (physEl) physEl.textContent = val ?? '—';
 
         // Кидаємо точку на графік
-        if (typeof appendChartPoint === 'function') {
-            appendChartPoint(tag, val);
-        }
+        appendChartPoint(tag, val);
     });
 }
 
@@ -2090,29 +1805,7 @@ function autoSetReportDates() {
     if (startEl && !startEl.value) startEl.value = fmt(startDate);
     if (endEl   && !endEl.value)   endEl.value   = fmt(eightAM);
 }
-/*
-function initFooter() {
-    // Автовиставлення дат
-    autoSetReportDates();
 
-    document.getElementById('btn-report').addEventListener('click', () => {
-        const start = document.getElementById('start-time').value;
-        const end   = document.getElementById('end-time').value;
-        if (!start || !end) { alert('Вкажіть початок і кінець звіту'); return; }
-
-        const ids = [...document.querySelectorAll('#subgroup-list input[type=checkbox]:checked')]
-            .map(cb => cb.dataset.valueId)
-            .filter(Boolean);
-
-        if (!ids.length) { alert('Оберіть хоча б одне значення'); return; }
-
-        const startTs = Math.floor(new Date(start).getTime() / 1000);
-        const endTs   = Math.floor(new Date(end).getTime()   / 1000);
-        const url = `/measure/?value_ids=${ids.join(',')}&start_time=${startTs}&end_time=${endTs}`;
-        window.open(url, '_blank');
-    });
-}
- */
 function initFooter() {
     // Автовиставлення дат (твій оригінальний код)
     autoSetReportDates();
@@ -2218,13 +1911,16 @@ function fillSelect(id, items, mapper) {
 // AUTH — зберігання токенів
 // =====================================================
 const auth = {
+    revision: 0,
     getAccess()  { return sessionStorage.getItem('access_token'); },
     getRefresh() { return localStorage.getItem('refresh_token'); },
     setTokens(access, refresh) {
+        this.revision++;
         sessionStorage.setItem('access_token', access);
         if (refresh) localStorage.setItem('refresh_token', refresh);
     },
     clear() {
+        this.revision++;
         sessionStorage.removeItem('access_token');
         localStorage.removeItem('refresh_token');
     },
@@ -2240,22 +1936,31 @@ async function tryRefresh() {
     const refreshToken = auth.getRefresh();
     if (!refreshToken) return false;
 
+    const revision = auth.revision;
     _refreshing = true;
     _refreshPromise = (async () => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 10000);
         try {
             const res = await fetch(`${API}/auth/refresh_token`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ refresh_token: refreshToken }),
+                signal: controller.signal,
             });
-            if (!res.ok) { auth.clear(); return false; }
+            if (auth.revision !== revision) return false;
+            if (!res.ok) {
+                if (res.status === 401 || res.status === 403) auth.clear();
+                return false;
+            }
             const data = await res.json();
+            if (auth.revision !== revision || !data.access_token) return false;
             auth.setTokens(data.access_token, data.refresh_token);
             return true;
         } catch {
-            auth.clear();
-            return false;
+            return false; // Network errors must not destroy a valid refresh token.
         } finally {
+            clearTimeout(timer);
             _refreshing = false;
             _refreshPromise = null;
         }
@@ -2265,6 +1970,9 @@ async function tryRefresh() {
 }
 
 function goToLogin() {
+    if (state.currentMode === 'telemetry') clearTelemetry();
+    state.currentUser = null;
+    disconnectViewWebSocket();
     auth.clear();
     document.getElementById('login-overlay').classList.remove('hidden');
 }
@@ -2282,6 +1990,9 @@ async function apiFetch(path, options = {}, _retry = false) {
             if (_retry) { goToLogin(); return { __error: true, status: 401, message: 'Сесія закінчилась' }; }
             const refreshed = await tryRefresh();
             if (refreshed) return apiFetch(path, options, true);
+            if (auth.getRefresh()) {
+                return { __error: true, status: 503, message: 'Тимчасово не вдалося оновити сесію' };
+            }
             goToLogin();
             return { __error: true, status: 401, message: 'Сесія закінчилась' };
         }
@@ -2333,171 +2044,224 @@ function showResult(ok, message = '') {
     okBtn.addEventListener('click', onOk);
 }
 
-function generateFrontReport(win, measures, values, startStr, endStr) {
-    const doc = win.document;
+// ===== Телеметрія =====
+let telemetryRequest = 0;
+let disposeTelemetry;
 
-    const fmtDate = isoStr => new Date(isoStr).toLocaleString('uk-UA');
-    const titleTime = `${fmtDate(startStr)} — ${fmtDate(endStr)}`;
+function clearTelemetry() {
+    telemetryRequest++;
+    disposeTelemetry?.();
+    disposeTelemetry = null;
+    document.getElementById('telemetry-tree').replaceChildren();
+    document.getElementById('telemetry-status').textContent = '';
+}
 
-    const colors = ['#2A6496','#C0392B','#2E8B3A','#C07800','#8B2FC9','#1A8C8C','#E67E22','#2980B9'];
+const nodeStates = new Map([
+    ['connected', ['ok', 'Підключено']],
+    ['connecting', ['warn', 'Підключення']],
+    ['disconnected', ['bad', 'Немає з’єднання']],
+    ['notconnected', ['bad', 'Немає з’єднання']],
+    ['offline', ['bad', 'Немає з’єднання']],
+    ['unconnected', ['bad', 'Немає з’єднання']],
+    ['failed', ['bad', 'Немає з’єднання']],
+]);
+const deviceStates = new Map([
+    ['full', ['ok', 'Full']],
+    ['somepart', ['warn', 'SomePart']],
+    ['failed', ['bad', 'Failed']],
+]);
 
-    const datasets = measures.map((m, i) => {
-        const v = values.find(vv => vv.id === m.id);
-        const color = colors[i % colors.length];
-        return {
-            label: v?.value_name ?? `#${m.id}`,
-            data: (m.values || []).map(p => ({
-                x: p.timestamp * 1000,
-                y: (p.val === null || p.val === undefined || p.val < -1e+300) ? null : p.val
-            })),
-            borderColor: color,
-            backgroundColor: color + '22',
-            borderWidth: 2,
-            tension: 0.2,
-            pointRadius: 0,
-            spanGaps: false
+function telemetryElement(parent, tag, text = '') {
+    const el = document.createElement(tag);
+    el.textContent = text;
+    parent.appendChild(el);
+    return el;
+}
+
+function telemetryIndicator(container, header, states) {
+    const label = telemetryElement(header, 'span');
+    return raw => {
+        const [tone, text] = states.get(String(raw).trim().toLowerCase())
+            ?? ['idle', raw ?? 'Очікування'];
+        container.dataset.tone = tone;
+        label.textContent = text;
+    };
+}
+
+function lastTelemetryMeasurement(history, valueId) {
+    if (!Array.isArray(history)) return undefined;
+    if (!history.length) return null;
+    const points = history.find(series => series.id === valueId)?.values;
+    if (!Array.isArray(points)) return undefined;
+    let latest = null;
+    for (const point of points) {
+        if (point.val === -Number.MAX_VALUE || point.val === null) continue;
+        if (Number.isFinite(point.timestamp) && (latest === null || point.timestamp > latest)) {
+            latest = point.timestamp;
+        }
+    }
+    return latest;
+}
+
+function downtimeText(latest) {
+    if (latest === undefined) return 'Історія недоступна';
+    const elapsed = Math.max(0, Math.floor(Date.now() / 1000) - latest);
+    if (latest === null || elapsed > 86400) return 'Більше 24 годин';
+    const hours = Math.floor(elapsed / 3600);
+    const minutes = Math.floor(elapsed / 60) % 60;
+    return hours ? hours + ' год ' + minutes + ' хв' : minutes ? minutes + ' хв' : 'Менше хвилини';
+}
+
+function trackDeviceFailure(label, valueId, timers) {
+    let request;
+    return async failed => {
+        if (!failed) {
+            request?.abort();
+            request = null;
+            timers.delete(label);
+            label.textContent = '';
+            return;
+        }
+        if (request) return;
+        if (valueId == null) {
+            label.textContent = 'Немає значень';
+            return;
+        }
+        request = new AbortController();
+        const { signal } = request;
+        label.textContent = 'Перевірка історії…';
+        const end = Math.floor(Date.now() / 1000);
+        const history = await apiFetch(
+            `/measure/?value_ids=${valueId}&start_time=${end - 86400}&end_time=${end}`,
+            { signal }
+        );
+        if (signal.aborted) return;
+        const latest = lastTelemetryMeasurement(history, valueId);
+        label.textContent = downtimeText(latest);
+        if (Number.isFinite(latest)) timers.set(label, latest);
+    };
+}
+
+function buildTelemetryTree(tree, nodes, devices, values) {
+    const grids = new Map(), cards = new Map();
+    const firstValues = new Map(), timers = new Map();
+    for (const value of values) {
+        if (!firstValues.has(value.parent_device_id)) firstValues.set(value.parent_device_id, value.id);
+    }
+    const nodeUpdates = new Map(), deviceUpdates = new Map(), readings = new Map();
+
+    for (const node of nodes) {
+        const branch = telemetryElement(tree, 'details');
+        branch.open = true;
+        const summary = telemetryElement(branch, 'summary');
+        const address = node.ip + ':' + (node.port ?? 502);
+        telemetryElement(summary, 'strong', [address, node.description].filter(Boolean).join(' · '));
+        const update = telemetryIndicator(summary, summary, nodeStates);
+        update(node.state);
+        nodeUpdates.set(node.id, update);
+        grids.set(node.id, telemetryElement(branch, 'div'));
+    }
+    for (const device of devices) {
+        const grid = grids.get(device.parent_node_id);
+        if (!grid) continue;
+        const card = telemetryElement(grid, 'article');
+        const header = telemetryElement(card, 'h3');
+        telemetryElement(header, 'strong', device.device_name || 'Пристрій #' + device.id);
+        const update = telemetryIndicator(card, header, deviceStates);
+        const label = telemetryElement(card, 'small');
+        label.title = 'Час від останнього виміру';
+        const track = trackDeviceFailure(label, firstValues.get(device.id), timers);
+        const setState = raw => {
+            update(raw);
+            track(card.dataset.tone === 'bad');
         };
+        setState(device.state);
+        deviceUpdates.set(device.id, setState);
+        cards.set(device.id, telemetryElement(card, 'div'));
+    }
+    const longestNames = new Map();
+    for (const value of values) {
+        const columns = cards.get(value.parent_device_id);
+        if (!columns) continue;
+        let list = columns.lastElementChild;
+        if (!list || list.childElementCount >= 5) list = telemetryElement(columns, 'dl');
+        const tag = value.value_tag;
+        const row = telemetryElement(list, 'div');
+        const name = value.value_name || tag || '';
+        longestNames.set(columns, Math.max(longestNames.get(columns) || 0, name.length));
+        telemetryElement(row, 'dt', name).title = [value.value_name, tag].join(' · ');
+        const output = telemetryElement(row, 'dd', '—');
+        if (!tag) continue;
+        if (!readings.has(tag)) readings.set(tag, []);
+        readings.get(tag).push(output);
+    }
+
+    // Моноширинний шрифт дозволяє задати ширину назви в символах для всієї картки.
+    for (const [columns, length] of longestNames) {
+        columns.style.setProperty('--name-width', length + 'ch');
+    }
+
+    function showValue(tag, value) {
+        const text = value === -Number.MAX_VALUE ? '####' : value ?? '—';
+        for (const output of readings.get(tag) ?? []) {
+            output.textContent = text;
+            output.title = text;
+        }
+    }
+
+    const clock = setInterval(() => {
+        for (const [label, latest] of timers) label.textContent = downtimeText(latest);
+    }, 10000);
+
+    return {
+        dispose() {
+            clearInterval(clock);
+            for (const update of deviceUpdates.values()) update();
+        },
+        subscription: {
+            nodes: [...nodeUpdates.keys()],
+            devices: [...deviceUpdates.keys()],
+            values: [...readings.keys()],
+        },
+        apply(data) {
+            for (const node of data.nodes ?? []) nodeUpdates.get(node.id)?.(node.state);
+            for (const device of data.devices ?? []) deviceUpdates.get(device.id)?.(device.state);
+            for (const item of data.values ?? []) {
+                showValue(item.tag ?? item.value_tag, item.value ?? item.last_value);
+            }
+        },
+        reset() {
+            for (const update of nodeUpdates.values()) update();
+            for (const update of deviceUpdates.values()) update();
+            for (const tag of readings.keys()) showValue(tag, null);
+        },
+    };
+}
+
+async function loadTelemetryPanel() {
+    if (!isAdmin() || state.currentMode !== 'telemetry') return;
+    const request = ++telemetryRequest;
+    const status = document.getElementById('telemetry-status');
+    status.textContent = 'Завантаження обладнання…';
+    const equipment = await fetchEquipment();
+    if (request !== telemetryRequest || !isAdmin() || state.currentMode !== 'telemetry') return;
+    if (!equipment.every(Array.isArray)) {
+        status.textContent = 'Не вдалося завантажити обладнання. Відкрийте вкладку повторно.';
+        return;
+    }
+    if (!equipment[0].length) {
+        status.textContent = 'Немає налаштованих нод.';
+        return;
+    }
+    const tree = document.getElementById('telemetry-tree');
+    const live = buildTelemetryTree(tree, ...equipment);
+    disposeTelemetry = live.dispose;
+    status.textContent = 'Очікування даних…';
+    startLiveSubscription('telemetry', live.subscription, data => {
+        live.apply(data);
+        if (status.textContent) status.textContent = '';
+    }, () => {
+        live.reset();
+        status.textContent = 'Зв’язок втрачено. Повторне підключення…';
     });
-
-    doc.open();
-    doc.write(`
-<!DOCTYPE html>
-<html lang="uk">
-<head>
-    <meta charset="UTF-8">
-    <title>Звіт вимірів</title>
-    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0"></script>
-    <script src="https://cdn.jsdelivr.net/npm/chartjs-adapter-date-fns@3.0.0"></script>
-    <style>
-        body { 
-            font-family: 'JetBrains Mono', monospace; 
-            background: #f0f0f0; 
-            margin: 20px; 
-            display: flex; 
-            justify-content: center;
-        }
-        
-        .a4-page {
-            width: 297mm;
-            height: 210mm;
-            background: white;
-            box-shadow: 0 0 20px rgba(0,0,0,0.25);
-            border: 1px solid #aaa;
-            overflow: hidden;
-        }
-
-        .content {
-            padding: 12mm 15mm;
-            height: 100%;
-            display: flex;
-            flex-direction: column;
-        }
-
-        .header {
-            margin-bottom: 6mm;
-            padding-bottom: 6mm;
-            border-bottom: 1px solid #ddd;
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-        }
-
-        .legend-container {
-            margin-bottom: 8mm;
-        }
-
-        .legend-grid { display: flex; flex-wrap: wrap; gap: 8px; }
-        .legend-badge { 
-            display: flex; align-items: center; gap: 6px; 
-            background: #f8f8f8; border: 1px solid #ddd; 
-            padding: 4px 10px; border-radius: 4px; font-size: 11.5px;
-        }
-        .legend-color { width: 14px; height: 14px; border-radius: 3px; border: 2px solid #333; }
-
-        /* ФІКСОВАНИЙ РОЗМІР ГРАФІКА */
-        .chart-container {
-            width: 100%;
-            height: 500px !important;     /* ← ЗМІНЮЙ ЦЕ ЗНАЧЕННЯ */
-            position: relative;
-        }
-
-        .btn-print {
-            padding: 8px 18px;
-            background: #2A6496;
-            color: white;
-            border: none;
-            border-radius: 4px;
-            cursor: pointer;
-        }
-
-        @media print {
-            body { margin:0; background:white; }
-            .a4-page { box-shadow:none; border:none; width:100%; height:100%; }
-            .btn-print { display:none !important; }
-            .chart-container { height: 500px !important; }
-        }
-    </style>
-</head>
-<body>
-    <div class="a4-page">
-        <div class="content">
-            <div class="header">
-                <div>
-                    <h1 style="margin:0 0 5px 0; font-size:24px;">Звіт вимірів</h1>
-                    <p style="margin:0; color:#555;">${titleTime}</p>
-                </div>
-                <button onclick="window.print()" class="btn-print">🖨️ Друк / PDF</button>
-            </div>
-
-            <div class="legend-container">
-                <div class="legend-grid" id="legend-grid"></div>
-            </div>
-
-            <div class="chart-container">
-                <canvas id="reportChart"></canvas>
-            </div>
-        </div>
-    </div>
-
-    <script>
-        const datasets = ${JSON.stringify(datasets)};
-        const ctx = document.getElementById('reportChart').getContext('2d');
-
-        setTimeout(() => {
-            new Chart(ctx, {
-                type: 'line',
-                data: { datasets },
-                options: {
-                    responsive: true,
-                    maintainAspectRatio: false,
-                    animation: false,
-                    scales: {
-                        x: {
-                            type: 'time',
-                            time: { unit: 'minute', stepSize: 10, displayFormats: { minute: 'HH:mm' } },
-                            grid: { color: '#eee' },
-                            ticks: { font: { size: 10 } }
-                        },
-                        y: {
-                            grid: { color: '#eee' },
-                            ticks: { font: { size: 10 }, stepSize: 5 }
-                        }
-                    }
-                }
-            });
-
-            const grid = document.getElementById('legend-grid');
-            datasets.forEach(d => {
-                grid.innerHTML += \`
-                    <div class="legend-badge">
-                        <div class="legend-color" style="background:\${d.borderColor}"></div>
-                        <strong>\${d.label}</strong>
-                    </div>
-                \`;
-            });
-        }, 400);
-    </script>
-</body>
-</html>`);
-    doc.close();
 }

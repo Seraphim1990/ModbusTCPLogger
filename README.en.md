@@ -125,3 +125,30 @@ Server settings are configured in `configs/server.toml`. The UI is served over t
 
 - **GitHub**: [@Seraphim1990](https://github.com/Seraphim1990)
 - **E-mail**: zhenia.koshelnik@gmail.com
+
+## Logging under a watchdog / Windows
+
+Set `console_enabled = false` in `configs/logger.toml` for unattended operation.
+The default is `true` when the file is absent; restart the process after changing
+it. Disabling Windows console QuickEdit is also recommended.
+
+File and console output use independent OS threads and bounded queues (1024 file
+messages, 256 console messages). Tokio workers never wait for output. A blocked
+console does not stop file logging, the API or polling. Full queues discard new
+messages. Cumulative dropped-message and output-error counters are reported in
+subsequent successful file writes with a `[LOGGER]` prefix. Disk errors do not
+cause unbounded buffering. Forced process termination can lose queued messages.
+The logger is initialized once and survives internal subsystem restarts.
+
+## Live-update recovery
+
+The WebSocket reconnects after connection loss or a server restart with a
+1–30 second backoff and restores the current group's value, node and device
+subscriptions. Logout and switching to configuration mode cancel reconnects.
+A text `ping` / `pong` heartbeat runs every 20 seconds with a 10-second response
+deadline; unchanged sensor values do not trigger false connection failures.
+Transient token-refresh network/server errors preserve stored credentials.
+
+Deploy the updated backend together with `static/admin.js` for heartbeat support,
+then reload existing browser tabs with Ctrl+F5. Run client regression tests with
+`node --test tests/admin-websocket.test.cjs` (no additional npm dependencies).

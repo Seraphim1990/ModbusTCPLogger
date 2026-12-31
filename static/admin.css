@@ -157,6 +157,8 @@ body {
 /* ===== MODE BAR ===== */
 .mode-bar {
     grid-area: modebar;
+    overflow-x: auto;
+    white-space: nowrap;
     background: var(--bg-panel);
     border-bottom: 1px solid var(--border);
     padding: 0 14px;
@@ -1182,4 +1184,86 @@ body {
     text-align: right;
     flex-shrink: 0;
     font-family: var(--font-mono);
+}
+
+/* Телеметрія */
+#panel-telemetry { max-width: 100vw; }
+#telemetry-status:empty { display: none; }
+#telemetry-tree { overflow-wrap: anywhere; }
+#telemetry-tree details + details { margin-top: 16px; }
+#telemetry-tree [data-tone] {
+    background: var(--surface, var(--bg-panel));
+    border: 1px solid var(--border);
+    border-left: 4px solid var(--stripe, var(--border));
+    border-radius: var(--radius);
+    padding: 12px;
+}
+#telemetry-tree [data-tone="ok"]   { --surface: var(--success-light); --stripe: var(--success); }
+#telemetry-tree [data-tone="warn"] { --surface: var(--warn-light); --stripe: var(--warn); }
+#telemetry-tree [data-tone="bad"]  { --surface: var(--danger-light); --stripe: var(--danger); }
+#telemetry-tree summary { cursor: pointer; }
+#telemetry-tree summary span { margin-left: 16px; }
+#telemetry-tree details > div {
+    margin-left: 14px;
+    padding: 12px 0 0 16px;
+    border-left: 1px solid var(--border);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 12px;
+}
+#telemetry-tree details > div:empty::before { content: 'Немає пристроїв'; }
+#telemetry-tree article {
+    width: max-content;
+    min-width: min(230px, 100%);
+    max-width: 100%;
+    padding: 7px 9px;
+}
+#telemetry-tree h3 {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 13px;
+    border-bottom: 1px solid #0002;
+    padding-bottom: 4px;
+}
+#telemetry-tree h3 span { font-size: 11px; font-weight: normal; flex-shrink: 0; }
+#telemetry-tree small:empty { display: none; }
+#telemetry-tree small {
+    display: flex;
+    flex-wrap: wrap;
+    column-gap: 0.6em;
+    margin-top: 4px;
+    font-size: 14px;
+    line-height: 20px;
+    font-weight: 700;
+}
+#telemetry-tree small::before { content: 'Останній вимір ·'; font-weight: 400; }
+#telemetry-tree article > div {
+    display: flex;
+    flex-flow: row-reverse wrap;
+    gap: 6px 18px;
+    margin-top: 4px;
+}
+#telemetry-tree article > div:empty::before { content: 'Немає значень'; }
+#telemetry-tree dl {
+    font-size: 11px;
+    flex: 0 1 auto;
+    width: calc(var(--name-width) + 8ch + 12px);
+    max-width: 100%;
+    min-width: 0;
+}
+#telemetry-tree dl > div {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    line-height: 18px;
+}
+#telemetry-tree dd {
+    min-width: 8ch;
+    max-width: 65%;
+    flex-shrink: 0;
+    text-align: right;
+    font-weight: bold;
+    font-variant-numeric: tabular-nums;
 }

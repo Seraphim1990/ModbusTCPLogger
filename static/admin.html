@@ -39,10 +39,11 @@
     </header>
 
     <!-- ПЕРЕМИКАЧ РЕЖИМІВ (тільки для адміна) -->
-    <nav class="mode-bar" id="mode-bar">
+    <nav class="mode-bar hidden" id="mode-bar">
         <button class="mode-tab active" data-mode="view">👁 Перегляд</button>
         <button class="mode-tab" data-mode="physical">⚙ Фізичне</button>
         <button class="mode-tab" data-mode="logical">🗂 Логічне</button>
+        <button class="mode-tab" data-mode="telemetry">📡 Телеметрія</button>
     </nav>
 
     <!-- ОСНОВНИЙ КОНТЕНТ -->
@@ -125,6 +126,12 @@
             </div>
         </section>
 
+        <section class="panel hidden" id="panel-telemetry">
+            <div class="panel-full">
+                <p id="telemetry-status" role="status"></p>
+                <div id="telemetry-tree"></div>
+            </div>
+        </section>
     </main>
 
     <!-- ФУТЕР — динамічний, росте від вибраних чекбоксів -->
@@ -206,6 +213,8 @@
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0"></script>
     <script src="https://cdn.jsdelivr.net/npm/chartjs-adapter-date-fns@3.0.0"></script>
     <script src="/static/schemas.js"></script>
+    <script src="/static/admin-chart.js"></script>
+    <script src="/static/admin-websocket.js"></script>
     <script src="/static/admin.js"></script>
 </body>
 </html>
